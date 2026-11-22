@@ -758,3 +758,39 @@ test('a completed turn keeps the host body when it has one', () => {
   })
   assert.equal(page.notifications[0].options.body, '构建已通过。')
 })
+
+test('denied permission does not offer an ineffective request-again button', () => {
+  const permissionButtons = (tree) => {
+    const found = []
+    const walk = (node, inside) => {
+      if (node === null || typeof node !== 'object') return
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child, inside)
+        return
+      }
+      const inPermission = inside || node.props?.className === 'sb-permission'
+      if (inPermission && node.type === 'button') found.push(node)
+      walk(node.props?.children, inPermission)
+    }
+    walk(tree, false)
+    return found
+  }
+  assert.equal(permissionButtons(setup({ permission: 'default' }).render()).length, 1)
+  const tree = setup({ permission: 'denied' }).render()
+  assert.equal(permissionButtons(tree).length, 0)
+  const denied = textOf(tree)
+  assert.match(denied, /浏览器通知已被拒绝/)
+  assert.match(denied, /在浏览器中允许/)
+})
+
+test('unloading detaches handlers on open banners', () => {
+  const page = setup()
+  page.setFocused(false)
+  page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: 'Done.' })
+  assert.equal(page.notifications.length, 1)
+  page.dispose()
+  page.notifications[0].onclick?.()
+  assert.deepEqual(page.opened, [])
+  assert.equal(page.notifications[0].onclick, null)
+  assert.equal(page.notifications[0].onclose, null)
+})

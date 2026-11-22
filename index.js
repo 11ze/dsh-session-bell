@@ -217,15 +217,15 @@ const displayReasonOf = (value) => {
 }
 
 export function apply(ctx) {
-  const streams = new Set()
+  const streams = new Map()
 
   const push = (payload) => {
     const frame = `data: ${JSON.stringify(payload)}\n\n`
-    for (const stream of streams) {
+    for (const [stream, close] of [...streams.entries()]) {
       try {
         stream.write(frame)
       } catch {
-        streams.delete(stream)
+        close()
       }
     }
   }
@@ -273,7 +273,8 @@ export function apply(ctx) {
     const events = session.ownEvents()
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index]
-      if (event.type !== 'assistant/message') continue
+      if (event?.type === 'turn/start') break
+      if (event?.type !== 'assistant/message') continue
       const blocks = event.data?.message?.content
       if (!Array.isArray(blocks)) continue
       // The last text block is the reply. Earlier ones are narration before a
@@ -304,14 +305,14 @@ export function apply(ctx) {
   }
 
   const pending = new Map()
-  // A turn/start invalidates an in-flight completion check, not just its timer.
-  const generation = new Map()
+  // Each scheduled check owns a token so turn/start or plugin unload cancels an
+  // in-flight activity lookup without keeping per-session history forever.
+  let nextToken = 0
 
   const clearPending = (sessionId) => {
-    generation.set(sessionId, (generation.get(sessionId) ?? 0) + 1)
-    const timer = pending.get(sessionId)
-    if (timer === undefined) return
-    clearTimeout(timer)
+    const entry = pending.get(sessionId)
+    if (entry === undefined) return
+    clearTimeout(entry.timer)
     pending.delete(sessionId)
   }
 
@@ -378,20 +379,27 @@ export function apply(ctx) {
 
   const scheduleTurnEnd = (sessionId, body) => {
     clearPending(sessionId)
-    const token = generation.get(sessionId)
+    nextToken += 1
+    const token = nextToken
     const timer = setTimeout(async () => {
-      pending.delete(sessionId)
-      if (!notifyable(sessionId)) return
-      if (goalRoundQueued(sessionId)) return
-      if (await hasRunningWork(sessionId)) return
-      if (generation.get(sessionId) !== token) return
-      push(describe('turn-end', sessionId, body, { status: 'completed' }))
+      try {
+        if (streams.size === 0) return
+        if (!notifyable(sessionId)) return
+        if (goalRoundQueued(sessionId)) return
+        if (await hasRunningWork(sessionId)) return
+        if (pending.get(sessionId)?.token !== token) return
+        push(describe('turn-end', sessionId, body, { status: 'completed' }))
+      } finally {
+        if (pending.get(sessionId)?.token === token) pending.delete(sessionId)
+      }
     }, NOTIFY_DELAY_MS)
     timer.unref?.()
-    pending.set(sessionId, timer)
+    pending.set(sessionId, { timer, token })
   }
 
   const onTurnEnd = (sessionId, reason) => {
+    clearPending(sessionId)
+    if (streams.size === 0) return
     const kind = reason?.kind
     if (kind === 'completed') {
       scheduleTurnEnd(sessionId, replyBody(lastAssistantText(sessionId)))
@@ -422,13 +430,13 @@ export function apply(ctx) {
   })
 
   ctx.effect(() => () => {
-    for (const timer of pending.values()) clearTimeout(timer)
+    for (const { timer } of pending.values()) clearTimeout(timer)
     pending.clear()
   })
 
   ctx.on('user-questions/request', (request, next) => {
     const sessionId = request?.agent?.id
-    if (notifyable(sessionId)) {
+    if (streams.size > 0 && notifyable(sessionId)) {
       const question = request?.questions?.[0]?.question
       push(describe('question', sessionId, typeof question === 'string' ? plainText(question) : ''))
     }
@@ -437,7 +445,7 @@ export function apply(ctx) {
 
   ctx.on('approval/request', (request, next) => {
     const sessionId = request?.agent?.id
-    if (notifyable(sessionId)) {
+    if (streams.size > 0 && notifyable(sessionId)) {
       const meta = {}
       const toolName = request?.toolName
       if (typeof toolName === 'string') meta.toolName = clip(toolName)
@@ -469,25 +477,28 @@ export function apply(ctx) {
             'X-Accel-Buffering': 'no',
           })
           res.write(': connected\n\n')
-          streams.add(res)
-          const heartbeat = setInterval(() => {
-            try {
-              res.write(': ping\n\n')
-            } catch {
-              // The close handler owns cleanup.
-            }
-          }, HEARTBEAT_MS)
+          let heartbeat
           const close = () => {
             clearInterval(heartbeat)
             streams.delete(res)
           }
+          heartbeat = setInterval(() => {
+            try {
+              res.write(': ping\n\n')
+            } catch {
+              close()
+            }
+          }, HEARTBEAT_MS)
+          heartbeat.unref?.()
+          streams.set(res, close)
           res.on('close', close)
           res.on('error', close)
         },
       })
       return () => {
         dispose?.()
-        for (const stream of streams) {
+        for (const [stream, close] of [...streams.entries()]) {
+          close()
           try {
             stream.end()
           } catch {

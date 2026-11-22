@@ -52,6 +52,7 @@ function makeCtx(sessions, {
   const listeners = new Map()
   const hooks = new Map()
   const pendingWebServer = []
+  const disposers = []
   const logs = []
   let route
   const makeWebServer = () => ({
@@ -66,11 +67,14 @@ function makeCtx(sessions, {
   // The real title service injects more than the session store, so it can become
   // active after this plugin. `lateSessionTitle` models that ordering.
   let sessionTitle = lateSessionTitle ? undefined : { get: (value) => ({ title: value.title }) }
+  const registerEffect = (run) => {
+    const dispose = run()
+    if (typeof dispose === 'function') disposers.push(dispose)
+    return dispose
+  }
   const childCtx = () => ({
     webServer,
-    effect(run) {
-      return run()
-    },
+    effect: registerEffect,
   })
   const ctx = {
     on(event, handler, options) {
@@ -103,9 +107,7 @@ function makeCtx(sessions, {
       else callback(childCtx())
       return { dispose() {} }
     },
-    effect(run) {
-      return run()
-    },
+    effect: registerEffect,
     logger: {
       debug(message) {
         logs.push(String(message))
@@ -124,6 +126,9 @@ function makeCtx(sessions, {
   return {
     listeners,
     logs,
+    dispose() {
+      for (const dispose of disposers.splice(0)) dispose()
+    },
     provideWebServer() {
       webServer = makeWebServer()
       for (const callback of pendingWebServer.splice(0)) callback(childCtx())
@@ -131,14 +136,16 @@ function makeCtx(sessions, {
     provideSessionTitle() {
       sessionTitle = { get: (value) => ({ title: value.title }) }
     },
-    connect() {
+    connect({ onWrite } = {}) {
       const chunks = []
       let close
       const response = {
         writeHead() {},
         setHeader() {},
         write(chunk) {
-          chunks.push(String(chunk))
+          const text = String(chunk)
+          onWrite?.(text)
+          chunks.push(text)
         },
         on(event, handler) {
           if (event === 'close') close = handler
@@ -1066,4 +1073,145 @@ test('an empty question body stays empty so the client can localize it', (t) => 
   t.after(close)
   listeners.get('user-questions/request')({ agent: { id: 'root' }, questions: [] }, () => 'answer')
   assert.equal(frames(chunks)[0].body, '')
+})
+
+test('unloading cancels an in-flight completion check', async (t) => {
+  let titleLookups = 0
+  const root = session({ title: 'Build', events: [assistant('Done.')] })
+  const sessions = new Map([['root', root]])
+  let finishActivity
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const harness = makeCtx(sessions, {
+    onActivity() {
+      return new Promise((resolve) => {
+        finishActivity = () => resolve([])
+      })
+    },
+  })
+  const { chunks, close } = harness.connect()
+  t.after(close)
+  emit(harness.listeners, root, turnEnd())
+  t.mock.timers.tick(NOTIFY_DELAY_MS)
+  await flush()
+  // Track any post-unload title lookup via a getter on the session object.
+  Object.defineProperty(root, 'title', {
+    get() {
+      titleLookups += 1
+      return 'Build'
+    },
+  })
+  harness.dispose()
+  finishActivity()
+  await flush()
+  assert.equal(titleLookups, 0)
+  assert.deepEqual(frames(chunks), [])
+})
+
+test('a non-completed turn-end cancels a pending completion notification', async (t) => {
+  const root = session({ title: 'Build', events: [assistant('Done.')] })
+  const sessions = new Map([['root', root]])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listeners, connect } = makeCtx(sessions)
+  const { chunks, close } = connect()
+  t.after(close)
+  emit(listeners, root, turnEnd('completed'))
+  t.mock.timers.tick(500)
+  emit(listeners, root, turnEnd('error', { error: { message: 'boom' } }))
+  t.mock.timers.tick(NOTIFY_DELAY_MS)
+  await flush()
+  const payloads = frames(chunks)
+  assert.equal(payloads.length, 1)
+  assert.deepEqual(payloads[0].meta, { status: 'error', error: 'boom' })
+})
+
+test('skips completion work when no SSE client is connected', async (t) => {
+  let eventReads = 0
+  let activityChecks = 0
+  const root = {
+    id: 'root',
+    title: 'Build',
+    header: { origin: 'main', delegationDepth: 0 },
+    ownEvents() {
+      eventReads += 1
+      return [assistant('Done.')]
+    },
+  }
+  const sessions = new Map([['root', root]])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listeners } = makeCtx(sessions, {
+    onActivity() {
+      activityChecks += 1
+      return []
+    },
+  })
+  emit(listeners, root, turnEnd('completed'))
+  t.mock.timers.tick(NOTIFY_DELAY_MS)
+  await flush()
+  assert.equal(eventReads, 0)
+  assert.equal(activityChecks, 0)
+  assert.equal(
+    listeners.get('user-questions/request')({ agent: { id: 'root' }, questions: [{ question: 'Go?' }] }, () => 'yes'),
+    'yes',
+  )
+  assert.equal(
+    listeners.get('approval/request')({ agent: { id: 'root' }, toolName: 'Bash' }, () => 'allow'),
+    'allow',
+  )
+})
+
+test('turn-end body does not reuse an assistant reply from an earlier turn', async (t) => {
+  const sessions = new Map([['root', session({
+    title: 'Build',
+    events: [
+      assistant('Old reply from turn one.'),
+      { type: 'turn/start', data: { turn: 2 } },
+      assistantBlocks([{ type: 'tool_use', id: 'call-1', name: 'Bash', input: {} }]),
+    ],
+  })]])
+  const { chunks } = await runTurn(t, sessions)
+  assert.equal(frames(chunks)[0].body, '')
+})
+
+test('a broken SSE stream stops its heartbeat on write failure', (t) => {
+  const sessions = new Map([['root', session({ title: 'Build' })]])
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { listeners, connect } = makeCtx(sessions)
+  let writes = 0
+  let failWrites = false
+  const { close } = connect({
+    onWrite(chunk) {
+      if (chunk === ': connected\n\n') return
+      writes += 1
+      if (failWrites) throw new Error('broken pipe')
+    },
+  })
+  t.after(close)
+  failWrites = true
+  t.mock.timers.tick(20_000)
+  assert.equal(writes, 1)
+  t.mock.timers.tick(40_000)
+  assert.equal(writes, 1)
+  listeners.get('approval/request')({ agent: { id: 'root' }, toolName: 'Bash' }, () => 'allow')
+  assert.equal(writes, 1)
+})
+
+test('a push write failure also stops that stream heartbeat', (t) => {
+  const sessions = new Map([['root', session({ title: 'Build' })]])
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { listeners, connect } = makeCtx(sessions)
+  let writes = 0
+  let failWrites = false
+  const { close } = connect({
+    onWrite(chunk) {
+      if (chunk === ': connected\n\n') return
+      writes += 1
+      if (failWrites) throw new Error('broken pipe')
+    },
+  })
+  t.after(close)
+  failWrites = true
+  listeners.get('approval/request')({ agent: { id: 'root' }, toolName: 'Bash' }, () => 'allow')
+  assert.equal(writes, 1)
+  t.mock.timers.tick(40_000)
+  assert.equal(writes, 1)
 })

@@ -66,7 +66,6 @@ window.__ModuleLoader__.load({
       permissionHintBrowserWindows: 'No banner? Allow your browser in Settings → System → Notifications.',
       permissionHintBrowserOther: 'No banner? Allow your browser in the system notification settings.',
       request: 'Request permission',
-      requestAgain: 'Request again',
       test: 'Send test',
       testTitle: 'Session notifications',
       testBody: 'This is a test notification.',
@@ -102,7 +101,6 @@ window.__ModuleLoader__.load({
       permissionHintBrowserWindows: '没有横幅？在 设置 → 系统 → 通知 里允许你的浏览器发通知。',
       permissionHintBrowserOther: '没有横幅？在系统通知设置里允许当前浏览器发通知。',
       request: '请求权限',
-      requestAgain: '重新请求',
       test: '发送测试',
       testTitle: '会话通知',
       testBody: '这是一条测试通知。',
@@ -511,11 +509,6 @@ window.__ModuleLoader__.load({
         permissionNode = React.createElement('div', { className: 'sb-permission' },
           React.createElement('span', { className: 'sb-dot sb-dot-denied' }),
           React.createElement('span', null, t('permissionDenied')),
-          React.createElement('button', {
-            type: 'button',
-            className: 'sb-link',
-            onClick: () => { void requestPermission() },
-          }, t('requestAgain')),
           React.createElement('span', null, t('deniedHint')),
         )
       } else {
@@ -628,6 +621,13 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => ctx.locale.register(NS, { en, zh }))
         ctx.effect(installStyles)
+        ctx.effect(() => () => {
+          for (const notification of banners.values()) {
+            notification.onclick = null
+            notification.onclose = null
+          }
+          banners.clear()
+        })
 
         ctx.effect(() => {
           const refresh = () => permission.refresh()
