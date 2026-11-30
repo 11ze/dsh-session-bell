@@ -20,7 +20,7 @@
     "url": "https://github.com/11ze/dsh-session-bell/issues"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "type": "module",
   "scripts": {

@@ -118,6 +118,8 @@ every other one.
 
 ## Local development
 
+Node 24 is required: `package.json` declares it and CI runs the tests on it.
+
 ```bash
 npm install
 npm test
@@ -138,8 +140,7 @@ After a change, reload the page for `client.js` and the plugin for `index.js`.
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml) publishes on every push to
 `main`, but only when `package.json` names a version that npm does not have yet. It uses npm
 trusted publishing (OIDC), so the repository stores no token, and it attaches provenance.
-It calls the test workflow first; the publish job runs only after the Node 20, 22, and 24
-matrix passes.
+It calls the test workflow first; the publish job runs only after the Node 24 test passes.
 
 1. Bump the version and add the CHANGELOG entry.
 2. Push to `main`.

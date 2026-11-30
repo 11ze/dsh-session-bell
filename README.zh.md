@@ -91,6 +91,8 @@ localStorage，没有网络外发。
 
 ## 本地开发
 
+需要 Node 24：`package.json` 里声明了它，CI 也只在 Node 24 上跑测试。
+
 ```bash
 npm install
 npm test
@@ -110,7 +112,7 @@ plugin_manager set_plugin      include:session-bell  enabled:true
 
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml) 在每次推 `main` 时运行，
 只有当 `package.json` 的版本在 npm 上还不存在时才发布。用 npm trusted publishing（OIDC），
-仓库里不存 token，并附带 provenance。它先调用测试工作流；Node 20、22、24 矩阵通过后
+仓库里不存 token，并附带 provenance。它先调用测试工作流；Node 24 测试通过后
 才运行发布任务。
 
 1. 改版本号，补 CHANGELOG 条目。

@@ -23,6 +23,10 @@
 - A fenced code block is dropped, but the paragraph break around it is kept, so
   text before and after the block stays on separate lines. The first-sentence
   rule still applies only to a single-paragraph reply.
+- The project requires Node 24, and CI tests only on Node 24. Node 20 reached
+  end of life on 2026-04-30, and its test runner ignores a `clearInterval` call
+  made from inside a mocked interval callback, which failed the heartbeat test
+  even though the plugin stops the heartbeat correctly.
 
 ## 0.3.0 - 2026-11-21
 
