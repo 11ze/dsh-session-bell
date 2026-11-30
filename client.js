@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const NS = 'session-bell'
     const RETRY_MS = 3000
     const BODY_LIMIT = 80
+    const BODY_LINES = 3
     const WORD_BREAK_LOOKBACK = 20
 
     // The banner is raised by the page, so the platform that matters is the one
@@ -73,7 +74,7 @@ window.__ModuleLoader__.load({
       bodyQuestion: 'Your answer is needed',
       bodyApproval: 'Your approval is needed',
       bodyApprovalTool: 'Approval needed: {tool}',
-      bodyApprovalReason: 'Approval needed: {tool} — {reason}',
+      bodyApprovalReason: 'Approval needed: {tool}\n{reason}',
       bodyError: 'Generation failed: {message}',
       bodyErrorBare: 'Generation failed',
       bodyMaxTokens: 'Output token limit reached',
@@ -108,7 +109,7 @@ window.__ModuleLoader__.load({
       bodyQuestion: '需要你回答',
       bodyApproval: '需要你批准',
       bodyApprovalTool: '等待批准：{tool}',
-      bodyApprovalReason: '等待批准：{tool} — {reason}',
+      bodyApprovalReason: '等待批准：{tool}\n{reason}',
       bodyError: '生成失败：{message}',
       bodyErrorBare: '生成失败',
       bodyMaxTokens: '已达到输出 token 上限',
@@ -379,19 +380,47 @@ window.__ModuleLoader__.load({
 
     const isAlnum = char => char !== undefined && /[A-Za-z0-9]/u.test(char)
 
-    // The Host already clips its own text; a composed body needs the same cap,
-    // and the same rule: do not split an English word at the boundary.
-    function clipBody(body) {
-      const chars = Array.from(body)
-      if (chars.length <= BODY_LIMIT) return body
-      let end = BODY_LIMIT - 1
+    // Cut one line at the limit without splitting an English word. The caller
+    // reserves the slot for the ellipsis.
+    function cutAtWord(text, limit) {
+      const chars = Array.from(text)
+      if (chars.length <= limit) return { text, clipped: false }
+      let end = limit
       if (isAlnum(chars[end - 1]) && isAlnum(chars[end])) {
         let back = end
         while (back > 0 && end - back < WORD_BREAK_LOOKBACK && isAlnum(chars[back - 1])) back -= 1
         if (back > 0 && /\s/u.test(chars[back - 1])) end = back - 1
       }
       while (end > 0 && /\s/u.test(chars[end - 1])) end -= 1
-      return `${chars.slice(0, Math.max(1, end)).join('')}…`
+      return { text: chars.slice(0, Math.max(1, end)).join(''), clipped: true }
+    }
+
+    // The Host already clips its own text; a composed body needs the same cap,
+    // the same line limit, and the same rule: do not split an English word.
+    // Keep this in sync with index.js's cutAtWord/clipBody.
+    function clipBody(body) {
+      const lines = String(body ?? '')
+        .replace(/\r\n?/gu, '\n')
+        .split('\n')
+        .map(line => line.replace(/\s+/gu, ' ').trim())
+        .filter(line => line !== '')
+      if (lines.length === 0) return ''
+      const whole = lines.join('\n')
+      if (lines.length <= BODY_LINES && Array.from(whole).length <= BODY_LIMIT) return whole
+
+      const budget = BODY_LIMIT - 1
+      const kept = []
+      for (const line of lines) {
+        if (kept.length === BODY_LINES) break
+        const used = Array.from(kept.join('\n')).length
+        const separator = kept.length === 0 ? 0 : 1
+        const room = budget - used - separator
+        if (room <= 0) break
+        const piece = cutAtWord(line, room)
+        kept.push(piece.text)
+        if (piece.clipped) break
+      }
+      return `${kept.join('\n')}…`
     }
 
     /**

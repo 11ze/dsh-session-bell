@@ -670,7 +670,7 @@ test('an approval with a reason shows the tool and the reason', () => {
     body: '',
     meta: { toolName: 'Bash', reason: '需要写入 /tmp/out.txt' },
   })
-  assert.equal(page.notifications[0].options.body, '等待批准：Bash — 需要写入 /tmp/out.txt')
+  assert.equal(page.notifications[0].options.body, '等待批准：Bash\n需要写入 /tmp/out.txt')
 })
 
 test('an approval reason without a tool falls back to the plain approval text', () => {
@@ -689,10 +689,10 @@ test('an approval display reason follows the active locale', () => {
     displayReason: { en: 'Allow sandbox escalation?', zh: '允许升级沙箱？' },
   }
   page.send({ kind: 'approval', sessionId: 's1', title: 'Build', body: '', meta })
-  assert.equal(page.notifications[0].options.body, '等待批准：Bash — 允许升级沙箱？')
+  assert.equal(page.notifications[0].options.body, '等待批准：Bash\n允许升级沙箱？')
   page.setLocale('en')
   page.send({ kind: 'approval', sessionId: 's2', title: 'Build', body: '', meta })
-  assert.equal(page.notifications[1].options.body, 'Approval needed: Bash — Allow sandbox escalation?')
+  assert.equal(page.notifications[1].options.body, 'Approval needed: Bash\nAllow sandbox escalation?')
 })
 
 test('an approval display reason falls back to the raw reason', () => {
@@ -711,7 +711,7 @@ test('an approval display reason falls back to the raw reason', () => {
   })
   assert.equal(
     page.notifications[0].options.body,
-    '等待批准：Bash — escalate sandbox to danger-full-access',
+    '等待批准：Bash\nescalate sandbox to danger-full-access',
   )
 })
 
@@ -744,6 +744,32 @@ test('a composed body is clipped at 80 characters', () => {
   const body = page.notifications[0].options.body
   assert.equal(Array.from(body).length, 80)
   assert.ok(body.endsWith('…'))
+})
+
+test('a host body keeps at most three lines', () => {
+  const page = setup()
+  page.setFocused(false)
+  page.send({
+    kind: 'turn-end',
+    sessionId: 's1',
+    title: 'Build',
+    body: 'one\ntwo\nthree\nfour',
+    meta: { status: 'completed' },
+  })
+  assert.equal(page.notifications[0].options.body, 'one\ntwo\nthree…')
+})
+
+test('a completed turn keeps the host body line breaks', () => {
+  const page = setup()
+  page.setFocused(false)
+  page.send({
+    kind: 'turn-end',
+    sessionId: 's1',
+    title: 'Build',
+    body: '构建已通过。\n已跑 swift build。',
+    meta: { status: 'completed' },
+  })
+  assert.equal(page.notifications[0].options.body, '构建已通过。\n已跑 swift build。')
 })
 
 test('a completed turn keeps the host body when it has one', () => {

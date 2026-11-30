@@ -302,6 +302,10 @@ test('a missing title service is logged once, not once per notification', async 
   assert.match(logs[0], /title service/u)
 })
 
+test('turn-end title collapses line breaks', async (t) => {
+  assert.equal(await turnEndTitle(t, 'Build\nnightly'), 'Build nightly')
+})
+
 test('turn-end body drops Markdown a native notification cannot draw', async (t) => {
   const text = [
     '**改动**：`InterfaceStyle.swift` 新增 `selectedRowText`。',
@@ -318,6 +322,60 @@ test('turn-end body keeps the first sentence only', async (t) => {
     await turnEndBody(t, '原生已按设计稿全部同步完。已跑 `swift build`，通过。'),
     '原生已按设计稿全部同步完。',
   )
+})
+
+test('turn-end body keeps paragraph breaks', async (t) => {
+  assert.equal(
+    await turnEndBody(t, '原生已按设计稿全部同步完。\n\n已跑 swift build，通过。'),
+    '原生已按设计稿全部同步完。\n已跑 swift build，通过。',
+  )
+})
+
+test('turn-end body keeps paragraph breaks inside a blockquote', async (t) => {
+  assert.equal(
+    await turnEndBody(t, '> first para\n>\n> second para'),
+    'first para\nsecond para',
+  )
+})
+
+test('turn-end body keeps a heading on its own line', async (t) => {
+  assert.equal(
+    await turnEndBody(t, '## 改动\n已按设计稿同步。'),
+    '改动\n已按设计稿同步。',
+  )
+})
+
+test('turn-end body keeps list items on separate lines', async (t) => {
+  assert.equal(
+    await turnEndBody(t, '- 复用前清空图片\n- 补一条回归测试'),
+    '复用前清空图片\n补一条回归测试',
+  )
+})
+
+test('turn-end body joins a soft wrap inside a paragraph', async (t) => {
+  assert.equal(await turnEndBody(t, 'line one\nline two'), 'line one line two')
+})
+
+test('turn-end body keeps the opening three lines at most', async (t) => {
+  assert.equal(
+    await turnEndBody(t, '- one\n- two\n- three\n- four'),
+    'one\ntwo\nthree…',
+  )
+})
+
+test('turn-end body counts a line break against the 80-character limit', async (t) => {
+  const line = '一'.repeat(40)
+  assert.equal(
+    await turnEndBody(t, `${line}\n\n${'一'.repeat(39)}`),
+    `${line}\n${'一'.repeat(39)}`,
+  )
+})
+
+test('turn-end body clips a two-line body at 80 characters', async (t) => {
+  const line = '一'.repeat(40)
+  const body = await turnEndBody(t, `${line}\n\n${'一'.repeat(40)}`)
+  assert.equal(Array.from(body).length, 80)
+  assert.ok(body.endsWith('…'))
 })
 
 test('turn-end body stops at 80 characters', async (t) => {
@@ -340,6 +398,13 @@ test('turn-end body cuts English at a sentence, not at a version number', async 
 
 test('turn-end body drops a fenced code block before the first sentence', async (t) => {
   assert.equal(await turnEndBody(t, '```bash\nswift build\n```\n构建已通过。'), '构建已通过。')
+})
+
+test('turn-end body keeps the paragraph break around a dropped code block', async (t) => {
+  assert.equal(
+    await turnEndBody(t, 'Here is the fix. It works.\n\n```js\nconst a = 1\n```\n\nDone.'),
+    'Here is the fix. It works.\nDone.',
+  )
 })
 
 test('turn-end body keeps link text without its URL', async (t) => {
@@ -832,6 +897,18 @@ test('question body keeps every sentence and drops Markdown', (t) => {
   assert.equal(frames(chunks)[0].body, '用 pnpm 还是 npm？两个都能装，你定。')
 })
 
+test('question body keeps paragraph and list breaks', (t) => {
+  const sessions = new Map([['root', session({ title: 'Question' })]])
+  const { listeners, connect } = makeCtx(sessions)
+  const { chunks, close } = connect()
+  t.after(close)
+  listeners.get('user-questions/request')({
+    agent: { id: 'root' },
+    questions: [{ question: 'Which option?\n\n- A\n- B' }],
+  }, () => 'answer')
+  assert.equal(frames(chunks)[0].body, 'Which option?\nA\nB')
+})
+
 test('question body stops at 80 characters', (t) => {
   const sessions = new Map([['root', session({ title: 'Question' })]])
   const { listeners, connect } = makeCtx(sessions)
@@ -876,6 +953,21 @@ test('approval notification carries a plain-text reason', (t) => {
     () => 'allowed-once',
   )
   assert.deepEqual(frames(chunks)[0].meta, { toolName: 'Bash', reason: '写入 /tmp/out.txt' })
+})
+
+test('approval reason keeps its line breaks', (t) => {
+  const sessions = new Map([['root', session({ title: 'Approval' })]])
+  const { listeners, connect } = makeCtx(sessions)
+  const { chunks, close } = connect()
+  t.after(close)
+  listeners.get('approval/request')(
+    { agent: { id: 'root' }, toolName: 'Bash', reason: '需要写入 /tmp/out.txt\n\n按 Enter 继续' },
+    () => 'allowed-once',
+  )
+  assert.deepEqual(frames(chunks)[0].meta, {
+    toolName: 'Bash',
+    reason: '需要写入 /tmp/out.txt\n按 Enter 继续',
+  })
 })
 
 test('approval notification carries the localized display reason', (t) => {

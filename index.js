@@ -14,6 +14,7 @@
 const ROUTE_PATH = '/session-bell/events'
 const HEARTBEAT_MS = 20_000
 const BODY_LIMIT = 80
+const BODY_LINES = 3
 const TITLE_LIMIT = 30
 const NOTIFY_DELAY_MS = 1500
 const REPLY_LIMIT = 4000
@@ -31,22 +32,65 @@ const collapse = text => String(text ?? '').replace(/\s+/gu, ' ').trim()
 const isAlnum = char => char !== undefined && /[A-Za-z0-9]/u.test(char)
 
 /**
- * A native banner has one line. Cut at the limit, but do not split an English
- * word: back up to the space before it, within a short lookback so one very long
- * token still gets cut instead of swallowed.
+ * Cut one line at the limit, but do not split an English word: back up to the
+ * space before it, within a short lookback so one very long token still gets
+ * cut instead of swallowed. The caller reserves the slot for the ellipsis.
  */
-const clip = (text, limit = BODY_LIMIT) => {
-  const flat = Array.from(collapse(text))
-  if (flat.length <= limit) return flat.join('')
-  let end = limit - 1
-  if (isAlnum(flat[end - 1]) && isAlnum(flat[end])) {
+const cutAtWord = (text, limit) => {
+  const chars = Array.from(text)
+  if (chars.length <= limit) return { text, clipped: false }
+  let end = limit
+  if (isAlnum(chars[end - 1]) && isAlnum(chars[end])) {
     let back = end
-    while (back > 0 && end - back < WORD_BREAK_LOOKBACK && isAlnum(flat[back - 1])) back -= 1
-    if (back > 0 && /\s/u.test(flat[back - 1])) end = back - 1
+    while (back > 0 && end - back < WORD_BREAK_LOOKBACK && isAlnum(chars[back - 1])) back -= 1
+    if (back > 0 && /\s/u.test(chars[back - 1])) end = back - 1
   }
-  while (end > 0 && /\s/u.test(flat[end - 1])) end -= 1
-  return `${flat.slice(0, Math.max(1, end)).join('')}…`
+  while (end > 0 && /\s/u.test(chars[end - 1])) end -= 1
+  return { text: chars.slice(0, Math.max(1, end)).join(''), clipped: true }
 }
+
+// A title or a tool name is one line; a body may keep the breaks the reply had.
+const clipLine = (text, limit = BODY_LIMIT) => {
+  const flat = collapse(text)
+  if (Array.from(flat).length <= limit) return flat
+  return `${cutAtWord(flat, limit - 1).text}…`
+}
+
+/**
+ * A native banner draws a few lines. Keep the paragraph and list breaks the
+ * text already had, cap the body at BODY_LINES lines and BODY_LIMIT characters,
+ * and cut the last kept line at a word boundary.
+ *
+ * Keep cutAtWord and clipBody in sync with client.js: the Host and the page
+ * enforce the same cap on a composed body.
+ */
+const clipBody = (text, limit = BODY_LIMIT) => {
+  const lines = String(text ?? '')
+    .replace(/\r\n?/gu, '\n')
+    .split('\n')
+    .map(line => collapse(line))
+    .filter(line => line !== '')
+  if (lines.length === 0) return ''
+  const whole = lines.join('\n')
+  if (lines.length <= BODY_LINES && Array.from(whole).length <= limit) return whole
+
+  const budget = limit - 1
+  const kept = []
+  for (const line of lines) {
+    if (kept.length === BODY_LINES) break
+    const used = Array.from(kept.join('\n')).length
+    const separator = kept.length === 0 ? 0 : 1
+    const room = budget - used - separator
+    if (room <= 0) break
+    const piece = cutAtWord(line, room)
+    kept.push(piece.text)
+    if (piece.clipped) break
+  }
+  return `${kept.join('\n')}…`
+}
+
+const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s+/u
+const HEADING = /^#{1,6}\s+/u
 
 /**
  * A native notification draws plain text only. A table leaves its pipes and
@@ -56,9 +100,9 @@ const clip = (text, limit = BODY_LIMIT) => {
 const INLINE_MARKS = [
   [/!\[([^\]]*)\]\([^)]*\)/gu, '$1'],
   [/\[([^\]]+)\]\([^)]*\)/gu, '$1'],
-  [/^#{1,6}\s+/u, ''],
+  [HEADING, ''],
   [/^>\s?/u, ''],
-  [/^(?:[-*+]|\d+[.)])\s+/u, ''],
+  [LIST_ITEM, ''],
   [/\*\*([^*]+)\*\*/gu, '$1'],
   [/(^|[^*])\*([^*\n]+)\*(?!\*)/gu, '$1$2'],
   [/(^|[^_])__([^_]+)__(?!_)/gu, '$1$2'],
@@ -85,8 +129,15 @@ const stripMarks = (line) => {
 
 const DELIMITER_ROW = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/u
 
+/**
+ * Plain text for a banner, with the structure the reply chose. A blank line or
+ * a list/heading starts a new line; a soft wrap inside a paragraph joins with a
+ * space, because an English reply wrapped at 80 columns should not arrive as a
+ * stack of short lines. Markdown marks are removed as before.
+ */
 const plainText = (text) => {
   const lines = String(text ?? '')
+    .replace(/\r\n?/gu, '\n')
     .replace(/```[^\n]*\n[\s\S]*?```/gu, '\n')
     .replace(/~~~[^\n]*\n[\s\S]*?~~~/gu, '\n')
     // An unclosed fence runs to the end of the reply.
@@ -111,10 +162,52 @@ const plainText = (text) => {
     if (/^[-*_]{3,}$/u.test(line)) continue
     kept.push(line)
   }
-  return kept
-    .map(line => collapse(stripMarks(line)))
-    .filter(line => line !== '')
-    .join(' ')
+
+  const blocks = []
+  let paragraph = []
+  let listOpen = false
+  const flush = () => {
+    if (paragraph.length === 0) return
+    blocks.push(paragraph.join(' '))
+    paragraph = []
+  }
+  for (const line of kept) {
+    if (line === '') {
+      flush()
+      listOpen = false
+      continue
+    }
+    const plain = collapse(stripMarks(line))
+    if (plain === '') {
+      // A quoted blank line (`>`) is a paragraph break even though the mark
+      // leaves nothing to show.
+      if (line.startsWith('>')) {
+        flush()
+        listOpen = false
+      }
+      continue
+    }
+    if (LIST_ITEM.test(line)) {
+      flush()
+      blocks.push(plain)
+      listOpen = true
+      continue
+    }
+    if (HEADING.test(line)) {
+      flush()
+      blocks.push(plain)
+      listOpen = false
+      continue
+    }
+    if (listOpen) {
+      // A wrapped list item continues without a marker of its own.
+      blocks[blocks.length - 1] = `${blocks[blocks.length - 1]} ${plain}`
+      continue
+    }
+    paragraph.push(plain)
+  }
+  flush()
+  return blocks.join('\n')
 }
 
 const CJK = /[\u3400-\u9fff]/u
@@ -170,8 +263,8 @@ const chineseDotEnd = text => dotEnd(
 )
 
 /**
- * A notification gets one line of attention. Cut at the first sentence end, and
- * keep whichever rule ends soonest.
+ * A single-paragraph body gets one line of attention. Cut at the first sentence
+ * end, and keep whichever rule ends soonest.
  *
  * A full stop, question mark or exclamation mark in full width always ends a
  * sentence. An ASCII one does only before a space, the end, or Chinese text, so
@@ -191,11 +284,13 @@ const firstSentence = (text) => {
 }
 
 /**
- * The banner body for a completed turn: plain text, the first sentence unless
- * it is too short to say anything. A polite opening such as `好的，` stays.
+ * The banner body for a completed turn: plain text. A single-paragraph reply
+ * keeps its first sentence; a reply with paragraphs or a list keeps the opening
+ * lines, because those breaks are the point.
  */
 const replyBody = (text) => {
   const plain = plainText(text)
+  if (plain.includes('\n')) return plain
   const first = firstSentence(plain)
   return Array.from(first).length < MIN_BODY ? plain : first
 }
@@ -210,7 +305,7 @@ const displayReasonOf = (value) => {
   const out = {}
   for (const [locale, text] of Object.entries(value)) {
     if (typeof text !== 'string') continue
-    const plain = clip(plainText(text))
+    const plain = clipBody(plainText(text))
     if (plain !== '') out[locale] = plain
   }
   return Object.keys(out).length === 0 ? undefined : out
@@ -264,7 +359,7 @@ export function apply(ctx) {
       return APP_NAME
     }
     const title = titles.get(session)?.title
-    return typeof title === 'string' && title.trim() !== '' ? clip(title, TITLE_LIMIT) : APP_NAME
+    return typeof title === 'string' && title.trim() !== '' ? clipLine(title, TITLE_LIMIT) : APP_NAME
   }
 
   const lastAssistantText = (sessionId) => {
@@ -293,7 +388,7 @@ export function apply(ctx) {
     kind,
     sessionId,
     title: titleOf(sessionId),
-    body: clip(body),
+    body: clipBody(body),
     ...(meta === undefined ? {} : { meta }),
     time: Date.now(),
   })
@@ -409,7 +504,7 @@ export function apply(ctx) {
       const message = errorText(reason.error)
       const meta = message.trim() === ''
         ? { status: 'error' }
-        : { status: 'error', error: clip(plainText(message), ERROR_LIMIT) }
+        : { status: 'error', error: clipBody(plainText(message), ERROR_LIMIT) }
       push(describe('turn-end', sessionId, '', meta))
       return
     }
@@ -448,9 +543,9 @@ export function apply(ctx) {
     if (streams.size > 0 && notifyable(sessionId)) {
       const meta = {}
       const toolName = request?.toolName
-      if (typeof toolName === 'string') meta.toolName = clip(toolName)
+      if (typeof toolName === 'string') meta.toolName = clipLine(toolName)
       const reason = request?.reason
-      if (typeof reason === 'string' && reason.trim() !== '') meta.reason = clip(plainText(reason))
+      if (typeof reason === 'string' && reason.trim() !== '') meta.reason = clipBody(plainText(reason))
       const displayReason = displayReasonOf(request?.displayReason)
       if (displayReason !== undefined) meta.displayReason = displayReason
       push(describe('approval', sessionId, '', Object.keys(meta).length === 0 ? undefined : meta))

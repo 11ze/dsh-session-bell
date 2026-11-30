@@ -15,10 +15,10 @@ the browser sends it. A click opens the Session that raised it.
 
 | Event | Notification |
 | --- | --- |
-| A turn completes (`session/event` → `turn/end`) | Session title, then the first sentence of the last reply |
+| A turn completes (`session/event` → `turn/end`) | Session title, then the opening of the last reply |
 | A turn fails or hits the output limit | Session title, then the failure or the limit |
 | A question waits for a human (`user-questions/request`) | Session title, then the question |
-| An approval waits for a human (`approval/request`) | Session title, then the tool and its reason |
+| An approval waits for a human (`approval/request`) | Session title, then the tool and its reason on the next line |
 
 - Every root Session can report. Subagent Sessions stay quiet for all events;
   their parent turn still reports.
@@ -27,15 +27,20 @@ the browser sends it. A click opens the Session that raised it.
   is already queued. An active goal with no queued round still notifies.
   A failed turn and an output-limit turn notify immediately. An aborted,
   interrupted, or blocked turn is silent.
-- An approval body carries the tool name and, when DSH provides one, the reason.
-  A localized `displayReason` is preferred and the raw `reason` is the fallback.
+- An approval body carries the tool name and, when DSH provides one, the reason
+  on its own line. A localized `displayReason` is preferred and the raw `reason`
+  is the fallback.
 - Notifications are keyed by Session: a newer event for a Session closes that
   Session's previous banner, whatever its kind.
 - Click: focus the window, then select that Session in the Conversation panel.
-- The body is plain text: Markdown marks are removed, then the text is clipped
-  to 80 characters. A turn-end body keeps its first sentence, though a stop
-  after a known abbreviation such as `Dr.` reads on to the next one; a question
-  is not cut at a sentence, and an empty body falls back to the localized label.
+- The body is plain text: Markdown marks are removed, paragraph breaks and list
+  items stay as line breaks, and a soft wrap inside a paragraph becomes a space.
+  A single-paragraph turn-end reply keeps its first sentence, though a stop after
+  a known abbreviation such as `Dr.` reads on to the next one; a reply with
+  paragraphs or a list keeps its opening lines. A question is not cut at a
+  sentence. A fenced code block is dropped, but the paragraph break around it
+  stays. The body is clipped to 80 characters and at most 3 lines, and an empty
+  body falls back to the localized label.
 - The title is plain text too: whitespace is collapsed, then the title is clipped
   to 30 characters. A blank title falls back to the app name.
 

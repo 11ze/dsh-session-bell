@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0 - 2026-11-30
+
+### Features
+
+- Notification bodies keep the paragraph and list breaks of the source text. A
+  completed turn whose reply has several paragraphs or a list now shows its
+  opening lines instead of only the first sentence; a single-paragraph reply
+  keeps the first-sentence rule. A body is capped at 3 lines and 80 characters,
+  and a line break counts as one character.
+- Question bodies and approval reasons keep their line breaks. An approval
+  fallback that has a reason puts the tool name and the reason on separate
+  lines.
+
+### Fixes
+
+- A blank quoted line (`>`) inside a blockquote now separates paragraphs. The
+  empty line used to be skipped before it could flush the paragraph.
+
+### Changes
+
+- A fenced code block is dropped, but the paragraph break around it is kept, so
+  text before and after the block stays on separate lines. The first-sentence
+  rule still applies only to a single-paragraph reply.
+
 ## 0.3.0 - 2026-11-21
 
 ### Features
