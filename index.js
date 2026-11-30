@@ -284,15 +284,24 @@ const firstSentence = (text) => {
 }
 
 /**
+ * A reply that opens with an acknowledgement spends its first line of attention
+ * on "好的，". Strip it only when a sentence mark closes the greeting: the
+ * `好的` in `好的方案是…` is content, not a greeting. The rule applies to a
+ * single-paragraph reply and to the first paragraph of a longer one.
+ */
+const FILLER_OPENING = /^(?:好的|好|收到|嗯|OK|okay)[，,。.!！、]\s*/iu
+
+/**
  * The banner body for a completed turn: plain text. A single-paragraph reply
  * keeps its first sentence; a reply with paragraphs or a list keeps the opening
  * lines, because those breaks are the point.
  */
 const replyBody = (text) => {
   const plain = plainText(text)
-  if (plain.includes('\n')) return plain
-  const first = firstSentence(plain)
-  return Array.from(first).length < MIN_BODY ? plain : first
+  const body = plain.replace(FILLER_OPENING, '') || plain
+  if (body.includes('\n')) return body
+  const first = firstSentence(body)
+  return Array.from(first).length < MIN_BODY ? body : first
 }
 
 /**
@@ -404,6 +413,13 @@ export function apply(ctx) {
   // in-flight activity lookup without keeping per-session history forever.
   let nextToken = 0
 
+  // A scheduled run opens a turn like a human does. Remember which turns a
+  // schedule started, so the page can keep their completion quiet when the
+  // user asks it to. Only the first user message of a turn identifies it: a
+  // schedule notice delivered mid-turn joins a turn that already exists.
+  const sawFirstMessage = new Set()
+  const scheduledTurns = new Set()
+
   const clearPending = (sessionId) => {
     const entry = pending.get(sessionId)
     if (entry === undefined) return
@@ -472,7 +488,7 @@ export function apply(ctx) {
     }
   }
 
-  const scheduleTurnEnd = (sessionId, body) => {
+  const scheduleTurnEnd = (sessionId, body, scheduled) => {
     clearPending(sessionId)
     nextToken += 1
     const token = nextToken
@@ -483,7 +499,9 @@ export function apply(ctx) {
         if (goalRoundQueued(sessionId)) return
         if (await hasRunningWork(sessionId)) return
         if (pending.get(sessionId)?.token !== token) return
-        push(describe('turn-end', sessionId, body, { status: 'completed' }))
+        push(describe('turn-end', sessionId, body, scheduled
+          ? { status: 'completed', scheduled: true }
+          : { status: 'completed' }))
       } finally {
         if (pending.get(sessionId)?.token === token) pending.delete(sessionId)
       }
@@ -492,12 +510,12 @@ export function apply(ctx) {
     pending.set(sessionId, { timer, token })
   }
 
-  const onTurnEnd = (sessionId, reason) => {
+  const onTurnEnd = (sessionId, reason, scheduled) => {
     clearPending(sessionId)
     if (streams.size === 0) return
     const kind = reason?.kind
     if (kind === 'completed') {
-      scheduleTurnEnd(sessionId, replyBody(lastAssistantText(sessionId)))
+      scheduleTurnEnd(sessionId, replyBody(lastAssistantText(sessionId)), scheduled)
       return
     }
     if (kind === 'error') {
@@ -518,15 +536,28 @@ export function apply(ctx) {
     if (!notifyable(sessionId)) return
     if (event?.type === 'turn/start') {
       clearPending(sessionId)
+      sawFirstMessage.delete(sessionId)
+      scheduledTurns.delete(sessionId)
+      return
+    }
+    if (event?.type === 'user/message') {
+      if (sawFirstMessage.has(sessionId)) return
+      sawFirstMessage.add(sessionId)
+      if (event.data?.source?.kind === 'schedule') scheduledTurns.add(sessionId)
       return
     }
     if (event?.type !== 'turn/end') return
-    onTurnEnd(sessionId, event.data?.reason)
+    const scheduled = scheduledTurns.has(sessionId)
+    sawFirstMessage.delete(sessionId)
+    scheduledTurns.delete(sessionId)
+    onTurnEnd(sessionId, event.data?.reason, scheduled)
   })
 
   ctx.effect(() => () => {
     for (const { timer } of pending.values()) clearTimeout(timer)
     pending.clear()
+    sawFirstMessage.clear()
+    scheduledTurns.clear()
   })
 
   ctx.on('user-questions/request', (request, next) => {

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0 - 2026-11-30
+
+### Features
+
+- A turn a scheduled task started can stay quiet when it completes. The new
+  "Skip scheduled completions" switch is off by default. A scheduled turn that
+  fails or hits the output limit still notifies, and its question or approval is
+  never hidden: a run that finishes is not news, a run that blocks still needs a
+  human.
+- The completion body drops a leading acknowledgement (`好的，`, `收到，`, `OK,`)
+  before the opening rules apply, for a single paragraph and for the first
+  paragraph of a longer reply. A word that only looks like one (`好的方案是…`)
+  stays.
+
+### Changes
+
+- A click now selects the Session before it brings the window forward, so the
+  first frame the user sees is already the Session that raised the banner.
+- "Only notify while this window is in the background" now defaults to off, so
+  a focused window raises notifications until the switch is turned on.
+- A completion whose turn a scheduled task started carries `meta.scheduled` on
+  the event route; the page applies the switch.
+
 ## 0.4.0 - 2026-11-30
 
 ### Features

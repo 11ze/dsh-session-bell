@@ -32,15 +32,18 @@ the browser sends it. A click opens the Session that raised it.
   is the fallback.
 - Notifications are keyed by Session: a newer event for a Session closes that
   Session's previous banner, whatever its kind.
-- Click: focus the window, then select that Session in the Conversation panel.
+- Click: select that Session in the Conversation panel, then bring the window
+  forward.
 - The body is plain text: Markdown marks are removed, paragraph breaks and list
   items stay as line breaks, and a soft wrap inside a paragraph becomes a space.
   A single-paragraph turn-end reply keeps its first sentence, though a stop after
   a known abbreviation such as `Dr.` reads on to the next one; a reply with
-  paragraphs or a list keeps its opening lines. A question is not cut at a
-  sentence. A fenced code block is dropped, but the paragraph break around it
-  stays. The body is clipped to 80 characters and at most 3 lines, and an empty
-  body falls back to the localized label.
+  paragraphs or a list keeps its opening lines. A greeting that closes with
+  punctuation (such as `好的，`, `收到，`, `OK,`) is removed from the start of the
+  body first; the opening rules above apply to what remains.
+  A question is not cut at a sentence. A fenced code block is dropped, but the
+  paragraph break around it stays. The body is clipped to 80 characters and at
+  most 3 lines, and an empty body falls back to the localized label.
 - The title is plain text too: whitespace is collapsed, then the title is clipped
   to 30 characters. A blank title falls back to the app name.
 
@@ -55,12 +58,13 @@ Open More → Settings, then choose Notifications in the settings sidebar.
 | Turn finished | Notify when a turn completes, fails, or hits the output limit. |
 | Question | Notify when a question waits for an answer. |
 | Approval | Notify when an approval waits for a decision. |
-| Only notify while this window is in the background | When on, a focused window shows no notifications. When off, every event notifies. Default on. |
+| Skip scheduled completions | A turn a scheduled task started stays quiet when it completes. A failure, an output limit, a question, and an approval still notify. Default off. |
+| Only notify while this window is in the background | When on, a focused window shows no notifications. When off, every event notifies. Default off. |
 
 Switches apply immediately; there is no save button. Settings are stored locally
-in the app (localStorage), not in the app configuration. Turning on one of the
-three notification switches asks for the page permission when the browser has
-not decided yet; Send test does the same. The section shows the page
+in the app (localStorage), not in the app configuration. Turning on Turn
+finished, Question, or Approval asks for the page permission when the browser
+has not decided yet; Send test does the same. The section shows the page
 notification permission and a Send test action; if no banner appears, see
 Requirements for the system permission.
 
@@ -98,8 +102,9 @@ Two halves, one route.
    `workspace/session-activity` whether a subagent or a background job still runs
    for that Session, and asks the goal service whether the next round of an
    active goal is already queued; either answer keeps the banner quiet. An
-   active goal with no queued round does not silence a completion. It turns
-   each event into a Server-Sent Event on `/session-bell/events`. No Web server
+   active goal with no queued round does not silence a completion. It notes
+   which turns a scheduled task started, then turns each event into a
+   Server-Sent Event on `/session-bell/events`. No Web server
    means no route and no work, so the CLI stays silent.
 2. Page half (`client.js`) subscribes to that route, filters events by the
    switches, suppresses notifications while the window is focused, and raises
@@ -108,8 +113,9 @@ Two halves, one route.
    localized in the page, and a closed stream reconnects by itself.
 
 The route carries Session id, a clipped title, a clipped body, the event kind,
-a turn-end status (`completed`, `error`, or `max-tokens`), and for approval the
-tool name and reason. Settings stay in localStorage. Nothing leaves
+a turn-end status (`completed`, `error`, or `max-tokens`; a completion a
+scheduled task started also carries `scheduled`), and for approval the tool name
+and reason. Settings stay in localStorage. Nothing leaves
 the machine; there is no network egress.
 
 The route inherits the web server's binding and has no authentication of its

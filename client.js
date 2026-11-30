@@ -42,9 +42,10 @@ window.__ModuleLoader__.load({
 
     const DEFAULTS = Object.freeze({
       turnEnd: true,
+      skipScheduled: false,
       question: true,
       approval: true,
-      onlyUnfocused: true,
+      onlyUnfocused: false,
     })
 
     const en = {
@@ -52,6 +53,7 @@ window.__ModuleLoader__.load({
       title: 'Notifications',
       intro: 'Choose when to interrupt you. Changes apply immediately.',
       turnEnd: 'Turn finished',
+      skipScheduled: 'Skip scheduled completions',
       question: 'Question',
       approval: 'Approval',
       onlyUnfocused: 'Only notify while this window is in the background',
@@ -87,6 +89,7 @@ window.__ModuleLoader__.load({
       title: '通知',
       intro: '只在这些时刻打扰你。修改立即生效。',
       turnEnd: '回合结束',
+      skipScheduled: '定时任务完成不通知',
       question: '提问',
       approval: '审批',
       onlyUnfocused: '仅在窗口处于后台时通知',
@@ -503,7 +506,10 @@ window.__ModuleLoader__.load({
         store.set({ [key]: value })
         // Ask from the click that turns notifications on: Safari ignores a
         // permission request without a user gesture, and a denial is sticky.
-        if (value && key !== 'onlyUnfocused' && currentPermission() === 'default') {
+        if (value
+          && key !== 'onlyUnfocused'
+          && key !== 'skipScheduled'
+          && currentPermission() === 'default') {
           void requestPermission()
         }
       }
@@ -560,6 +566,7 @@ window.__ModuleLoader__.load({
           row('turnEnd', t('turnEnd')),
           row('question', t('question')),
           row('approval', t('approval')),
+          row('skipScheduled', t('skipScheduled')),
           row('onlyUnfocused', t('onlyUnfocused')),
         ),
         permissionNode,
@@ -584,12 +591,14 @@ window.__ModuleLoader__.load({
         const banners = new Map()
 
         const open = (sessionId) => {
-          window.focus()
+          // Select the Session first: the moment the window comes forward must
+          // already show the turn that raised the banner.
           try {
             ctx.uiWorkspace.openSession(sessionId)
           } catch (error) {
             console.error('[session-bell] cannot open the session', error)
           }
+          window.focus()
         }
 
         const show = (payload) => {
@@ -611,6 +620,10 @@ window.__ModuleLoader__.load({
           else if (payload.kind === 'approval') enabled = settings.approval
           else return
           if (!enabled) return
+          if (settings.skipScheduled
+            && payload.kind === 'turn-end'
+            && payload.meta?.status === 'completed'
+            && payload.meta?.scheduled === true) return
           if (settings.onlyUnfocused && isWindowFocused()) return
 
           const body = clipBody(typeof payload.body === 'string' && payload.body !== ''

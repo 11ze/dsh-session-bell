@@ -189,6 +189,10 @@ function turnEnd(kind = 'completed', extra = {}) {
   return { type: 'turn/end', data: { turn: 1, reason: { kind, ...extra } } }
 }
 
+function userMessage(source) {
+  return { type: 'user/message', data: { role: 'user', content: [], source } }
+}
+
 function emit(listeners, sessionValue, event) {
   listeners.get('session/event')(sessionValue, event)
 }
@@ -528,11 +532,34 @@ test('turn-end body strips underscore emphasis without touching identifiers', as
   )
 })
 
-test('turn-end body keeps a polite opening', async (t) => {
+test('turn-end body drops a polite opening', async (t) => {
   assert.equal(
     await turnEndBody(t, '好的，原生已按设计稿全部同步完。已跑 swift build。'),
-    '好的，原生已按设计稿全部同步完。',
+    '原生已按设计稿全部同步完。',
   )
+})
+
+test('turn-end body drops a polite opening before a paragraph break', async (t) => {
+  assert.equal(
+    await turnEndBody(t, '好的，已按设计稿同步完。\n\n已跑 swift build。'),
+    '已按设计稿同步完。\n已跑 swift build。',
+  )
+})
+
+test('turn-end body drops an English acknowledgement', async (t) => {
+  assert.equal(await turnEndBody(t, 'OK. Build is green.'), 'Build is green.')
+})
+
+test('turn-end body keeps a greeting that opens a sentence', async (t) => {
+  assert.equal(await turnEndBody(t, '好的方案是拆掉通知模块。'), '好的方案是拆掉通知模块。')
+})
+
+test('a body that is only a polite opening stays as it is', async (t) => {
+  assert.equal(await turnEndBody(t, '好的。'), '好的。')
+})
+
+test('a short reply after a polite opening keeps the stripped text', async (t) => {
+  assert.equal(await turnEndBody(t, '好的，已完成。'), '已完成。')
 })
 
 test('turn-end body uses only the last assistant text block', async (t) => {
@@ -639,6 +666,94 @@ test('an unknown turn-end reason stays silent', async (t) => {
   const sessions = new Map([['root', session({ title: 'Build', events: [assistant('Done.')] })]])
   const { chunks } = await runTurn(t, sessions, { reason: { kind: 'future' } })
   assert.deepEqual(frames(chunks), [])
+})
+
+async function runScheduledTurn(t, events, reason = { kind: 'completed' }) {
+  const sessions = new Map([['root', session({ title: 'Build', events: [assistant('Done.')] })]])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const harness = makeCtx(sessions)
+  const { chunks, close } = harness.connect()
+  t.after(close)
+  const sessionValue = sessions.get('root')
+  for (const event of events) emit(harness.listeners, sessionValue, event)
+  emit(harness.listeners, sessionValue, { type: 'turn/end', data: { turn: 1, reason } })
+  t.mock.timers.tick(NOTIFY_DELAY_MS)
+  await flush()
+  return { ...harness, chunks, close }
+}
+
+test('a scheduled completion is marked as scheduled', async (t) => {
+  const { chunks } = await runScheduledTurn(t, [
+    { type: 'turn/start', data: { turn: 1 } },
+    userMessage({ kind: 'schedule', form: 'notice' }),
+  ])
+  const payloads = frames(chunks)
+  assert.equal(payloads.length, 1)
+  assert.deepEqual(payloads[0].meta, { status: 'completed', scheduled: true })
+})
+
+test('a manual completion is not marked as scheduled', async (t) => {
+  const { chunks } = await runScheduledTurn(t, [
+    { type: 'turn/start', data: { turn: 1 } },
+    userMessage({ kind: 'user' }),
+  ])
+  assert.equal(frames(chunks)[0].meta.scheduled, undefined)
+})
+
+test('a scheduled failure is not marked as scheduled', async (t) => {
+  const { chunks } = await runScheduledTurn(
+    t,
+    [
+      { type: 'turn/start', data: { turn: 1 } },
+      userMessage({ kind: 'schedule', form: 'notice' }),
+    ],
+    { kind: 'error', error: { message: 'boom' } },
+  )
+  assert.deepEqual(frames(chunks)[0].meta, { status: 'error', error: 'boom' })
+})
+
+test('a schedule notice after the first message does not mark the turn', async (t) => {
+  const { chunks } = await runScheduledTurn(t, [
+    { type: 'turn/start', data: { turn: 1 } },
+    userMessage({ kind: 'user' }),
+    userMessage({ kind: 'schedule', form: 'notice' }),
+  ])
+  assert.equal(frames(chunks)[0].meta.scheduled, undefined)
+})
+
+test('turn/start clears a scheduled mark before the next turn', async (t) => {
+  const { chunks } = await runScheduledTurn(t, [
+    userMessage({ kind: 'schedule', form: 'notice' }),
+    { type: 'turn/start', data: { turn: 2 } },
+    userMessage({ kind: 'user' }),
+  ])
+  assert.equal(frames(chunks)[0].meta.scheduled, undefined)
+})
+
+test('the scheduled mark does not leak into the next turn', async (t) => {
+  const sessions = new Map([['root', session({ title: 'Build', events: [assistant('Done.')] })]])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listeners, connect } = makeCtx(sessions)
+  const { chunks, close } = connect()
+  t.after(close)
+  const sessionValue = sessions.get('root')
+
+  emit(listeners, sessionValue, { type: 'turn/start', data: { turn: 1 } })
+  emit(listeners, sessionValue, userMessage({ kind: 'schedule', form: 'notice' }))
+  emit(listeners, sessionValue, turnEnd())
+  t.mock.timers.tick(NOTIFY_DELAY_MS)
+  await flush()
+
+  emit(listeners, sessionValue, { type: 'turn/start', data: { turn: 2 } })
+  emit(listeners, sessionValue, userMessage({ kind: 'user' }))
+  emit(listeners, sessionValue, turnEnd())
+  t.mock.timers.tick(NOTIFY_DELAY_MS)
+  await flush()
+
+  const payloads = frames(chunks)
+  assert.equal(payloads.length, 2)
+  assert.equal(payloads[0].meta.scheduled, true)
+  assert.equal(payloads[1].meta.scheduled, undefined)
 })
 
 test('subagent turn-end remains silent', async (t) => {

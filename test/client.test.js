@@ -174,6 +174,8 @@ function setup({ permission = 'granted', settings, eventSourceThrows = false, br
 
   const translations = new Map()
   const injected = []
+  const opened = []
+  const openOrder = []
   let loaded
   const sandbox = {
     console: { warn() {}, error() {}, log() {} },
@@ -203,7 +205,9 @@ function setup({ permission = 'granted', settings, eventSourceThrows = false, br
   sandbox.window.removeEventListener = (type, handler) => {
     windowHandlers.set(type, (windowHandlers.get(type) ?? []).filter((item) => item !== handler))
   }
-  sandbox.window.focus = () => {}
+  sandbox.window.focus = () => {
+    openOrder.push('focus')
+  }
   sandbox.window.__ModuleLoader__ = {
     load(config) {
       loaded = config
@@ -255,13 +259,13 @@ function setup({ permission = 'granted', settings, eventSourceThrows = false, br
       return () => {}
     },
   }
-  const opened = []
   const disposers = []
   client.apply({
     locale,
     slots,
     uiWorkspace: {
       openSession(sessionId) {
+        openOrder.push('session')
         opened.push(sessionId)
       },
     },
@@ -278,6 +282,7 @@ function setup({ permission = 'granted', settings, eventSourceThrows = false, br
     notifications,
     sources,
     opened,
+    openOrder,
     injected,
     pageEntry,
     get permissionRequests() {
@@ -315,7 +320,7 @@ test('registers the notification switches as a settings section', () => {
   assert.equal(page.pageEntry.options.order, 20)
   assert.equal(page.pageEntry.options.locale, 'session-bell')
   assert.equal(page.pageEntry.options.label(), '会话通知')
-  assert.equal(switches(page.render()).length, 4)
+  assert.equal(switches(page.render()).length, 5)
 })
 
 test('persists a switch immediately', () => {
@@ -326,32 +331,106 @@ test('persists a switch immediately', () => {
   turnEnd.props.onClick()
   assert.deepEqual(JSON.parse(page.storage.get(STORAGE_KEY)), {
     turnEnd: false,
+    skipScheduled: false,
     question: true,
     approval: true,
-    onlyUnfocused: true,
+    onlyUnfocused: false,
   })
   const second = switches(page.render())
   assert.equal(second.find((row) => textOf(row) === '回合结束').props['aria-checked'], false)
-  assert.equal(second.find((row) => textOf(row) === '仅在窗口处于后台时通知').props['aria-checked'], true)
+  assert.equal(second.find((row) => textOf(row) === '仅在窗口处于后台时通知').props['aria-checked'], false)
 })
 
 test('an event source failure does not remove the settings page', () => {
   const page = setup({ eventSourceThrows: true })
   assert.equal(page.pageEntry.options.id, 'session-bell')
-  assert.equal(switches(page.render()).length, 4)
+  assert.equal(switches(page.render()).length, 5)
 })
 
-test('turn-end is silent while focused and uses a localized fallback when backgrounded', () => {
+test('a turn-end notifies while focused by default and is localized when backgrounded', () => {
   const page = setup()
   page.setFocused(true)
-  page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: '' })
-  assert.equal(page.notifications.length, 0)
-  page.setFocused(false)
   page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: '' })
   assert.equal(page.notifications.length, 1)
   assert.equal(page.notifications[0].title, 'Build')
   assert.equal(page.notifications[0].options.body, '回合已完成')
   assert.equal(page.notifications[0].options.tag, '2b3jk9')
+  page.setFocused(false)
+  page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: '' })
+  assert.equal(page.notifications.length, 2)
+})
+
+test('a scheduled completion notifies by default', () => {
+  const page = setup()
+  page.setFocused(false)
+  page.send({
+    kind: 'turn-end',
+    sessionId: 's1',
+    title: 'Build',
+    body: 'Done.',
+    meta: { status: 'completed', scheduled: true },
+  })
+  assert.equal(page.notifications.length, 1)
+})
+
+test('the scheduled switch keeps a scheduled completion quiet', () => {
+  const page = setup()
+  const row = switches(page.render()).find((item) => textOf(item) === '定时任务完成不通知')
+  assert.ok(row)
+  row.props.onClick()
+  page.setFocused(false)
+  page.send({
+    kind: 'turn-end',
+    sessionId: 's1',
+    title: 'Build',
+    body: 'Done.',
+    meta: { status: 'completed', scheduled: true },
+  })
+  assert.equal(page.notifications.length, 0)
+})
+
+test('the scheduled switch still lets a manual completion through', () => {
+  const page = setup({ settings: { skipScheduled: true } })
+  page.setFocused(false)
+  page.send({
+    kind: 'turn-end',
+    sessionId: 's1',
+    title: 'Build',
+    body: 'Done.',
+    meta: { status: 'completed' },
+  })
+  assert.equal(page.notifications.length, 1)
+})
+
+test('the scheduled switch still lets a scheduled failure through', () => {
+  const page = setup({ settings: { skipScheduled: true } })
+  page.setFocused(false)
+  page.send({
+    kind: 'turn-end',
+    sessionId: 's1',
+    title: 'Build',
+    body: '',
+    meta: { status: 'error', error: 'boom', scheduled: true },
+  })
+  assert.equal(page.notifications.length, 1)
+  assert.equal(page.notifications[0].options.body, '生成失败：boom')
+})
+
+test('turning the scheduled switch on does not request permission', () => {
+  const page = setup({ permission: 'default' })
+  const row = switches(page.render()).find((item) => textOf(item) === '定时任务完成不通知')
+  assert.ok(row)
+  row.props.onClick()
+  assert.equal(page.permissionRequests, 0)
+})
+
+test('a click opens the Session before bringing the window forward', () => {
+  const page = setup()
+  page.setFocused(false)
+  page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: 'Done.' })
+  page.notifications[0].onclick()
+  assert.deepEqual(page.opened, ['s1'])
+  assert.deepEqual(page.openOrder, ['session', 'focus'])
 })
 
 test('the toast tag fits the Windows 64-character budget for every origin', () => {
@@ -438,11 +517,14 @@ test('denied permission suppresses notifications', () => {
   assert.equal(page.notifications.length, 0)
 })
 
-test('turning off background-only lets a focused turn-end notify', () => {
+test('turning on background-only suppresses a focused turn-end', () => {
   const page = setup()
   const onlyUnfocused = switches(page.render()).find((row) => textOf(row) === '仅在窗口处于后台时通知')
   onlyUnfocused.props.onClick()
   page.setFocused(true)
+  page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: 'Done.' })
+  assert.equal(page.notifications.length, 0)
+  page.setFocused(false)
   page.send({ kind: 'turn-end', sessionId: 's1', title: 'Build', body: 'Done.' })
   assert.equal(page.notifications.length, 1)
   assert.equal(page.notifications[0].options.body, 'Done.')
@@ -569,7 +651,7 @@ test('a browser page points the permission hint at the browser, not the app', ()
 })
 
 test('a focused window suppresses questions and approvals too', () => {
-  const page = setup()
+  const page = setup({ settings: { onlyUnfocused: true } })
   page.setFocused(true)
   page.send({ kind: 'question', sessionId: 's1', title: 'Build', body: '' })
   page.send({ kind: 'approval', sessionId: 's1', title: 'Build', body: '', meta: { toolName: 'Bash' } })
